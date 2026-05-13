@@ -1,0 +1,563 @@
+# ===================== STEP 4: Compute Maximum Clique (n=5) =====================
+.data
+prompt_in:   .asciiz "Enter input file name: "
+err_open:    .asciiz "ERROR: Cannot open file.\n"
+err_read:    .asciiz "ERROR: Cannot read file.\n"
+err_25:      .asciiz "ERROR: Not exactly 25 digits (0/1).\n"
+err_inv:     .asciiz "ERROR: Invalid adjacency matrix.\n"
+msg_read:    .asciiz "Bytes read: "
+msg_ok:      .asciiz "OK: parsed 25 values. Matrix:\n"
+msg_done:    .asciiz "Wrote results to: "
+msg_valid:   .asciiz "Matrix is valid.\n"
+msg_size:    .asciiz "Maximum clique size: "
+msg_verts:   .asciiz "Vertices in maximum clique: "
+nl:          .asciiz "\n"
+sp:          .asciiz " "
+
+# === ضع المسار الذي تريده لملف الإخراج هنا ===
+# مثال: نفس مجلد التشغيل
+outname: .asciiz "C:\\Users\\PC\\Desktop\\arc project\\output.txt"
+# مثال ويندوز (عدّل إذا رغبت):
+# outname:   .asciiz "C:\\Users\\PC\\Desktop\\arc project\\output.txt"
+
+onech:       .space 1            # بايت مؤقت لكتابة حرف واحد
+filename:    .space 128
+filebuf:     .space 2048
+
+.align 2
+mat:         .space 100          # 25 * 4 bytes (int)
+.align 2
+verts:       .space 20           # 5 * 4 (int) — (احتياطي)
+
+# ===================== CODE =====================
+.text
+.globl __start
+__start:
+    j main
+    nop
+
+# --------------------- SUBROUTINES ---------------------
+
+# validate_matrix(): v0=1 ok, 0 bad
+validate_matrix:
+    la   $t0, mat
+
+    # --- diagonal must be 0 ---
+    li   $t1, 0
+vm_diag_loop:
+    li   $t2, 5
+    beq  $t1, $t2, vm_sym
+
+    # idx = ((i<<2)+i + i) << 2  == (6*i)*4
+    sll  $t3, $t1, 2       # 4*i
+    addu $t3, $t3, $t1     # 5*i
+    addu $t3, $t3, $t1     # 6*i
+    sll  $t3, $t3, 2       # *4 bytes
+    addu $t4, $t0, $t3
+    lw   $t5, 0($t4)
+    bne  $t5, $zero, vm_fail
+
+    addiu $t1, $t1, 1
+    b    vm_diag_loop
+
+    # --- symmetry: A[i][j] == A[j][i] ---
+vm_sym:
+    li   $t1, 0                 # i
+vm_outer:
+    li   $t2, 5
+    beq  $t1, $t2, vm_ok
+    addiu $t6, $t1, 1           # j = i+1
+vm_inner:
+    beq  $t6, $t2, vm_next_i
+
+    # A[i][j]
+    sll  $t3, $t1, 2
+    addu $t3, $t3, $t1          # 5*i
+    addu $t3, $t3, $t6          # 5*i + j
+    sll  $t3, $t3, 2
+    addu $t4, $t0, $t3
+    lw   $t7, 0($t4)
+
+    # A[j][i]
+    sll  $t3, $t6, 2
+    addu $t3, $t3, $t6          # 5*j
+    addu $t3, $t3, $t1          # 5*j + i
+    sll  $t3, $t3, 2
+    addu $t4, $t0, $t3
+    lw   $t8, 0($t4)
+
+    bne  $t7, $t8, vm_fail
+
+    addiu $t6, $t6, 1
+    b    vm_inner
+
+vm_next_i:
+    addiu $t1, $t1, 1
+    b    vm_outer
+
+vm_ok:
+    li   $v0, 1
+    jr   $ra
+
+vm_fail:
+    move $v0, $zero
+    jr   $ra
+
+# popcount(mask in a0) -> v0
+popcount:
+    move $t0, $a0
+    move $t1, $zero
+pc_loop:
+    beq  $t0, $zero, pc_done
+    andi $t2, $t0, 1
+    addu $t1, $t1, $t2
+    srl  $t0, $t0, 1
+    b    pc_loop
+pc_done:
+    move $v0, $t1
+    jr   $ra
+
+# isClique_maskpairs(mask=a0, n=a1) -> v0 (1=true, 0=false)
+# تفحص مباشرةً باستخدام القناع (بدون verts[])، وتستخدم srlv للـ shifts المتغيرة.
+# لا تلمس أي $s*؛ فقط $t* و $a*.
+isClique_maskpairs:
+    move  $t0, $a0          # t0 = mask
+    move  $t1, $a1          # t1 = n (5)
+    li    $t2, 0            # i = 0
+    la    $t9, mat          # base of matrix
+
+icl_i_loop:
+    beq   $t2, $t1, icl_true
+    addiu $t3, $t2, 1       # j = i+1
+
+icl_j_loop:
+    beq   $t3, $t1, icl_next_i
+
+    # bi = ((mask >> i) & 1)
+    move  $t4, $t0
+    srlv  $t4, $t4, $t2
+    andi  $t4, $t4, 1
+
+    # bj = ((mask >> j) & 1)
+    move  $t5, $t0
+    srlv  $t5, $t5, $t3
+    andi  $t5, $t5, 1
+
+    and   $t6, $t4, $t5           # كلاهما مُختار؟
+    beq   $t6, $zero, icl_skip    # لا → تخطَّ
+
+    # idx = ((i<<2) + i + j) << 2  == (5*i + j) * 4
+    sll   $t7, $t2, 2
+    addu  $t7, $t7, $t2
+    addu  $t7, $t7, $t3
+    sll   $t7, $t7, 2
+    addu  $t8, $t9, $t7
+    lw    $t8, 0($t8)             # A[i][j]
+    beq   $t8, $zero, icl_false   # صفر → ليس Clique
+
+icl_skip:
+    addiu $t3, $t3, 1
+    b     icl_j_loop
+
+icl_next_i:
+    addiu $t2, $t2, 1
+    b     icl_i_loop
+
+icl_true:
+    li    $v0, 1
+    jr    $ra
+
+icl_false:
+    move  $v0, $zero
+    jr    $ra
+
+# strlen(a0=addr) -> v0=len
+strlen:
+    move  $t0, $a0
+    li    $v0, 0
+sl_loop:
+    lbu   $t1, 0($t0)
+    beq   $t1, $zero, sl_done
+    addiu $t0, $t0, 1
+    addiu $v0, $v0, 1
+    b     sl_loop
+sl_done:
+    jr    $ra
+
+# --------------------- MAIN ---------------------
+.globl main
+main:
+    # --- ask for filename ---
+    li   $v0, 4
+    la   $a0, prompt_in
+    syscall
+
+    li   $v0, 8
+    la   $a0, filename
+    li   $a1, 128
+    syscall
+
+    # --- strip trailing '\n' ---
+    la   $t0, filename
+trim_loop:
+    lbu  $t1, 0($t0)
+    beq  $t1, $zero, f_open
+    beq  $t1, 10,  tcut
+    addiu $t0, $t0, 1
+    b    trim_loop
+tcut:
+    sb   $zero, 0($t0)
+
+# --- open file ---
+f_open:
+    li   $v0, 13
+    la   $a0, filename
+    li   $a1, 0
+    li   $a2, 0
+    syscall
+    bltz $v0, open_err
+    move $t7, $v0               # fd -> $t7
+
+# --- read file ---
+    li   $v0, 14
+    move $a0, $t7
+    la   $a1, filebuf
+    li   $a2, 2048
+    syscall
+    bltz $v0, read_err
+    move $t6, $v0               # bytes_read -> $t6
+
+    # close
+    li   $v0, 16
+    move $a0, $t7
+    syscall
+
+    # print bytes read
+    li   $v0, 4
+    la   $a0, msg_read
+    syscall
+    li   $v0, 1
+    move $a0, $t6
+    syscall
+    li   $v0, 4
+    la   $a0, nl
+    syscall
+
+# --- parse ONLY '0'/'1' into mat[25] ---
+    la   $t0, filebuf           # base buffer
+    move $t1, $zero             # i over bytes
+    move $t2, $zero             # count parsed
+    la   $t3, mat               # base mat
+
+parse_loop:
+    beq  $t1, $t6, parse_done
+    addu $t4, $t0, $t1
+    lbu  $t5, 0($t4)            # ch
+    addiu $t1, $t1, 1
+
+    li   $t7, '0'
+    beq  $t5, $t7, store0
+    li   $t7, '1'
+    beq  $t5, $t7, store1
+    b    parse_loop
+
+store0:
+    beq  $t2, 25, parse_done
+    sll  $t7, $t2, 2
+    addu $t8, $t3, $t7
+    sw   $zero, 0($t8)
+    addiu $t2, $t2, 1
+    b    parse_loop
+
+store1:
+    beq  $t2, 25, parse_done
+    li   $t9, 1
+    sll  $t7, $t2, 2
+    addu $t8, $t3, $t7
+    sw   $t9, 0($t8)
+    addiu $t2, $t2, 1
+    b    parse_loop
+
+parse_done:
+    li   $t7, 25
+    bne  $t2, $t7, bad_25
+
+# --- print matrix 5x5 to verify ---
+    li   $v0, 4
+    la   $a0, msg_ok
+    syscall
+
+    la   $t3, mat               # base mat
+    li   $t0, 0                 # i = 0..4
+row_loop:
+    li   $t1, 5
+    beq  $t0, $t1, validate
+
+    li   $t1, 0                 # j = 0..4
+col_loop:
+    li   $t2, 5
+    beq  $t1, $t2, end_row
+
+    # idx = ((i<<2)+i + j) << 2
+    sll  $t4, $t0, 2
+    addu $t4, $t4, $t0          # 5*i
+    addu $t4, $t4, $t1          # 5*i + j
+    sll  $t4, $t4, 2            # *4
+    addu $t5, $t3, $t4
+    lw   $t6, 0($t5)
+
+    li   $v0, 1
+    move $a0, $t6
+    syscall
+
+    li   $t7, 4
+    bne  $t1, $t7, print_space
+    li   $v0, 4
+    la   $a0, nl
+    syscall
+    b    after_print
+
+print_space:
+    li   $v0, 4
+    la   $a0, sp
+    syscall
+
+after_print:
+    addiu $t1, $t1, 1
+    b    col_loop
+
+end_row:
+    addiu $t0, $t0, 1
+    b    row_loop
+
+# --- validate (diag=0 & symmetric) ---
+validate:
+    jal  validate_matrix        # v0 = 1 ok, 0 bad
+    beq  $v0, $zero, invalid
+
+    li   $v0, 4
+    la   $a0, msg_valid
+    syscall
+
+# ===================== Maximum Clique (n=5) =====================
+    li   $t2, 5              # n = 5  (مؤقت)
+    move $s4, $zero          # s4 = best_size
+    move $s5, $zero          # s5 = best_mask
+    move $s0, $zero          # s0 = last size (مؤقت للاحتفاظ قبل التحديث)
+    move $s1, $zero          # s1 = candidate mask
+
+    li   $s2, 1              # mask = 1 .. 31
+    li   $s3, 32             # حدّ الإنهاء
+
+mc_loop:
+    beq  $s2, $s3, print_answer
+
+    # size = popcount(mask)
+    move $a0, $s2
+    jal  popcount
+    move $t3, $v0            # size
+    move $s0, $t3            # خزّن الحجم الحالي
+
+    # ----- tie-break: حسّن إذا (size أكبر) أو (size مساوي وقناع أكبر) -----
+    slt  $t4, $s4, $t3          # t4 = (size > best_size)
+    li   $t5, 0
+    bne  $s4, $t3, tie_decide
+    sltu $t5, $s5, $s2          # t5 = (best_mask < mask) عند تساوي الحجم
+tie_decide:
+    or   $t6, $t4, $t5
+    beq  $t6, $zero, next_mask  # لا نحاول إلا إذا سيحسّن
+
+    # تحقق Clique فقط عندما يمر شرط التحسين
+    move $s1, $s2
+    move $a0, $s2
+    li   $a1, 5
+    jal  isClique_maskpairs
+    beq  $v0, $zero, next_mask
+
+    move $s4, $s0               # best_size = size
+    move $s5, $s1               # best_mask = mask
+
+next_mask:
+    addiu $s2, $s2, 1
+    b    mc_loop
+
+# --- طباعة النتيجة + الكتابة إلى ملف ---
+print_answer:
+    # ---------- الطباعة على الشاشة ----------
+    li   $v0, 4
+    la   $a0, msg_size
+    syscall
+    li   $v0, 1
+    move $a0, $s4
+    syscall
+    li   $v0, 4
+    la   $a0, nl
+    syscall
+
+    li   $v0, 4
+    la   $a0, msg_verts
+    syscall
+
+    # أطبع رؤوس الكليك على الشاشة (0-based)
+    move $t0, $s5
+    li   $t1, 0
+print_verts_loop:
+    li   $t2, 5
+    beq  $t1, $t2, after_console
+
+    andi $t3, $t0, 1
+    beq  $t3, $zero, pv_skip_console
+
+    li   $v0, 1
+    move $a0, $t1
+    syscall
+
+    li   $v0, 4
+    la   $a0, sp
+    syscall
+
+pv_skip_console:
+    srl  $t0, $t0, 1
+    addiu $t1, $t1, 1
+    b    print_verts_loop
+
+after_console:
+    li   $v0, 4
+    la   $a0, nl
+    syscall
+
+    # ========== كتابة مختصرة إلى ملف ==========
+    # open(outname, write-only)
+    li   $v0, 13
+    la   $a0, outname
+    li   $a1, 1          # 1 = كتابة (يُنشئ/يستبدل)
+    li   $a2, 0
+    syscall
+    bltz $v0, done_all
+    move $s6, $v0        # fd
+
+    # "Maximum clique size: "
+    la   $a0, msg_size
+    jal  strlen
+    move $t7, $v0
+    move $a0, $s6
+    la   $a1, msg_size
+    move $a2, $t7
+    li   $v0, 15
+    syscall
+
+    # الرقم s4 كحرف
+    addiu $t4, $s4, '0'
+    la   $t5, onech
+    sb   $t4, 0($t5)
+    move $a0, $s6
+    la   $a1, onech
+    li   $a2, 1
+    li   $v0, 15
+    syscall
+
+    # "\n"
+    move $a0, $s6
+    la   $a1, nl
+    li   $a2, 1
+    li   $v0, 15
+    syscall
+
+    # "Vertices in maximum clique: "
+    la   $a0, msg_verts
+    jal  strlen
+    move $t7, $v0
+    move $a0, $s6
+    la   $a1, msg_verts
+    move $a2, $t7
+    li   $v0, 15
+    syscall
+
+    # الفهارس من القناع s5 (0-based)
+    move $t0, $s5
+    li   $t1, 0
+file_loop_simple:
+    li   $t2, 5
+    beq  $t1, $t2, file_line_end_simple
+    andi $t3, $t0, 1
+    beq  $t3, $zero, file_next_idx
+
+    # digit '0'+idx
+    addiu $t4, $t1, '0'
+    la    $t5, onech
+    sb    $t4, 0($t5)
+    move  $a0, $s6
+    la    $a1, onech
+    li    $a2, 1
+    li    $v0, 15
+    syscall
+
+    # space
+    move $a0, $s6
+    la   $a1, sp
+    li   $a2, 1
+    li   $v0, 15
+    syscall
+
+file_next_idx:
+    srl  $t0, $t0, 1
+    addiu $t1, $t1, 1
+    b    file_loop_simple
+
+file_line_end_simple:
+    # newline
+    move $a0, $s6
+    la   $a1, nl
+    li   $a2, 1
+    li   $v0, 15
+    syscall
+
+    # close(fd)
+    li   $v0, 16
+    move $a0, $s6
+    syscall
+    
+# تأكيد على الشاشة بمسار الملف
+   li   $v0, 4
+   la   $a0, msg_done
+   syscall
+   li   $v0, 4
+   la   $a0, outname
+   syscall
+   li   $v0, 4
+   la   $a0, nl
+   syscall
+
+    # ---------- خروج ----------
+done_all:
+    li   $v0, 10
+    syscall
+
+# --- error paths ---
+invalid:
+    li   $v0, 4
+    la   $a0, err_inv
+    syscall
+    li   $v0, 10
+    syscall
+
+open_err:
+    li   $v0, 4
+    la   $a0, err_open
+    syscall
+    li   $v0, 10
+    syscall
+
+read_err:
+    li   $v0, 4
+    la   $a0, err_read
+    syscall
+    li   $v0, 10
+    syscall
+
+bad_25:
+    li   $v0, 4
+    la   $a0, err_25
+    syscall
+    li   $v0, 10
+    syscall
